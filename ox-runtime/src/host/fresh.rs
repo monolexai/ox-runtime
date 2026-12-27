@@ -9,7 +9,8 @@ pub(super) fn init(db:&Connection)->Result<(),Error> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS host_keyed_roots(key TEXT PRIMARY KEY,request TEXT NOT NULL,receipt TEXT NOT NULL);")?;Ok(())
 }
 fn digest(value:&Value)->String {format!("sha256:{:x}",Sha256::digest(ox_host_wire::fresh::canonical_bytes(value).expect("JSON Value serializes")))}
-pub(super) fn create(db:&mut Connection,boot:&str,key:&str,request_digest:&str,flavor:&str,cwd:&str,settings:&Settings)->Result<Value,Error> {
+pub(super) fn create(db:&mut Connection,boot:&str,key:&str,request_digest:&str,flavor:&str,cwd:&str,settings:&Settings,
+    models:&crate::models::Store)->Result<Value,Error> {
     if !ox_host_wire::fresh::valid_key(key) || !ox_host_wire::fresh::valid_digest(request_digest) {return Err(Error::Usage("invalid keyed native create identity".into()));}
     let path=Path::new(cwd);
     if !ox_host_wire::fresh::valid_path(path) || !path.is_dir() {return Err(Error::Usage("fresh cwd must be an exact canonical directory".into()));}
@@ -30,7 +31,9 @@ pub(super) fn create(db:&mut Connection,boot:&str,key:&str,request_digest:&str,f
     let mut receipt=json!({"schema":"oxv1.keyed-session-create.v1","key":key,"request_digest":request_digest,"flavor":flavor,"cwd":cwd,"settings":settings,"effective_thinking":effective_thinking,"session":session,"created_boot":boot});
     receipt["receipt_digest"]=json!(digest(&receipt));
     tx.execute("INSERT INTO host_keyed_roots VALUES(?1,?2,?3)",params![key,request.to_string(),receipt.to_string()])?;
-    tx.commit()?;receipt["replayed"]=json!(false);Ok(receipt)
+    tx.commit()?;
+    models.started_with(&settings.provider,&settings.model);
+    receipt["replayed"]=json!(false);Ok(receipt)
 }
 pub(super) fn query(db:&Connection,key:&str,request_digest:&str)->Result<Value,Error> {
     if !ox_host_wire::fresh::valid_key(key) || !ox_host_wire::fresh::valid_digest(request_digest) {return Err(Error::Usage("invalid keyed query identity".into()));}

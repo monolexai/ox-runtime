@@ -1,6 +1,6 @@
 {
   "name": "ox-runtime",
-  "version": "0.1.149",
+  "version": "0.1.150",
   "description": "The engine of OX: conversations, tools, sign-ins and work on your other machines",
   "ai_use": "Engine for ox and 02. Run ox-runtime login, ox-runtime providers, ox-runtime models --json or ox-runtime rpc. Machines signed in to the same account find each other through the installed Monosystem, and a Task can run on any of them.",
   "binary_name": "ox-runtime",

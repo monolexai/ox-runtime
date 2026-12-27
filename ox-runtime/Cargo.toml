@@ -1,6 +1,6 @@
 [package]
 name = "ox-runtime"
-version = "0.1.149"
+version = "0.1.150"
 edition = "2021"
 license = "Apache-2.0"
 default-run = "ox-runtime"

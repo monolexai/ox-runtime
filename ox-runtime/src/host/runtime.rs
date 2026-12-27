@@ -336,7 +336,7 @@ impl Runtime {
             },
             Command::SessionCreateKeyed{key,request_digest,flavor,cwd,settings}=>{
                 if !self.owner.accepting() {return Err(Failure::Busy);}
-                let receipt=super::fresh::create(&mut *self.store.db().map_err(failure)?,self.boot(),&key,&request_digest,&flavor,&cwd,&settings).map_err(failure)?;
+                let receipt=super::fresh::create(&mut *self.store.db().map_err(failure)?,self.boot(),&key,&request_digest,&flavor,&cwd,&settings,&self.models).map_err(failure)?;
                 self.fresh_readback(receipt)
             },
             Command::SessionCreateQuery{key,request_digest}=>{
@@ -1015,6 +1015,7 @@ impl Runtime {
                     "title":"","provider":provider,"model":model,"thinking":thinking,"messages":[]});
                 crate::session::Session::create_empty(&mut *self.store.db().map_err(failure)?,&id,&metadata.to_string(),&cwd.to_string_lossy())
                     .map_err(failure)?;
+                self.models.started_with(&provider,&model);
                 if super::ui_defaults::starts_automatically(&self.models,&provider,&model,&thinking) {
                     super::ui_settings::think_automatically(&*self.store.db().map_err(failure)?,&id,true).map_err(failure)?;
                 }

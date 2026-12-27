@@ -74,6 +74,11 @@ impl Store {
     pub fn chose(&self, provider: &str, model: &str) {
         if let Err(error) = store::recent::record(&self.agent_dir, provider, model) { eprintln!("recent models were not saved: {error}"); }
     }
+    pub fn started_with(&self, provider: &str, model: &str) {
+        if let Err(error) = store::recent::record(&self.agent_dir.join("conversation-starts"), provider, model) {
+            eprintln!("the starting model was not saved: {error}");
+        }
+    }
     pub fn saved(&self) -> Value {
         preferences::visible(&preferences::load(&self.agent_dir, &self.display))
     }
@@ -86,7 +91,8 @@ impl Store {
     pub fn default_pair(&self) -> Result<(String, String), Error> {
         if let Some(pair) = preferences::default_pair(&self.saved()).filter(|(provider, _)| self.signed_in(provider)) { return Ok(pair); }
         let mut rows = self.available();
-        if let Some(pair) = store::recent::used_last(&self.agent_dir, |provider, id| rows.iter().any(|row| row.provider == provider && row.id == id)) { return Ok(pair); }
+        if let Some(pair) = store::recent::used_last(&self.agent_dir.join("conversation-starts"),
+            |provider, id| rows.iter().any(|row| row.provider == provider && row.id == id)) { return Ok(pair); }
         if rows.is_empty() { rows = store::curated(); }
         let first = rows.first().ok_or_else(|| Error::Usage("the curated model list is empty".into()))?;
         let chosen = rows.iter().find(|row| row.provider == first.provider && row.default_model == Some(true)).unwrap_or(first);
