@@ -20,9 +20,9 @@ pub(crate) fn create_batch(tx:&Transaction<'_>,lease:&Lease,first:&monolex_ai::T
     while let Some(row)=rows.next()? {
         let call=monolex_ai::ToolCall{id:row.get(0)?,name:row.get(1)?,arguments:row.get(2)?};
         let args:Value=serde_json::from_str(&call.arguments)?;
-        if call.name!="Task" || args["parallel"]!=true || super::super::remote_children::machine(&args).is_some() {break;}
-        crate::tools::validate_arguments("Task",&call.arguments).map_err(|_|Error::Deny("invalid parallel Task arguments".into()))?;
-        if args["kind"]=="service" || args["adapter"]=="history_search" {return Err(Error::Deny("parallel Task batches require model tasks".into()));}
+        if call.name!="Task" || args["parallel"]!=true || super::super::remote_children::machine(&args).is_some()
+            || crate::tools::validate_arguments("Task",&call.arguments).is_err()
+            || super::super::remote_children::undeliverable(tx,&call)?.is_some() {break;}
         calls.push(call);
     }
     for call in &calls {create(tx,lease,call)?;}

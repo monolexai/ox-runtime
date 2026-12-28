@@ -61,7 +61,7 @@ fn arguments_with_profile(name: &str, raw: &str, profile: Profile) -> Result<Str
         super::profile_schema(&mut schema,profile);
         if crate::journal::remote_children::machine(&value).is_some() {
             if value["kind"]=="service" || value["adapter"]=="history_search" || value.get("context").is_some_and(|v|v!="fresh")
-                || ["role","limits","max_turns"].iter().any(|k|value.get(*k).is_some()) {
+                || value["role"]["role_id"].as_str().is_some_and(|id|!id.is_empty()) {
                 return Err(ToolOutput::denied("a Task on another machine is a fresh model task; it takes name, prompt, cwd, model, thinking, tools and parallel"));
             }
         } else if let Some(selection)=value.get("remote") {

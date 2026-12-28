@@ -1523,7 +1523,7 @@ enum Event {
     Line(u64, std::result::Result<Value, String>),
     Gone(u64),
     Occupant(u64, RootStream, Terminal),
-    Observer(u64, mpsc::SyncSender<Vec<u8>>, bool),
+    Observer(u64, mpsc::SyncSender<Vec<u8>>, Option<String>),
     Unobserved(u64, bool),
     Stop,
 }
@@ -1735,11 +1735,11 @@ fn pump(
                     }
                 }
             }
-            Ok(Event::Observer(id, queue, window)) => {
+            Ok(Event::Observer(id, queue, origin)) => {
                 if client.ensure_host().is_ok() {
                     sink.observers.push((id, queue));
-                    if window {
-                        sink.note(format!("OX window {} joined with write access · device unverified", id + 1))?;
+                    if let Some(origin) = origin {
+                        sink.note(format!("OX window {} joined with write access · {origin}", id + 1))?;
                     }
                 }
             }

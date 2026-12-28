@@ -243,10 +243,17 @@ fn detach_from_terminal() -> Result<()> {
     }
     Ok(())
 }
-fn shared_windows(settings: Option<&Path>) -> bool {
+fn window_settings(settings: Option<&Path>) -> Value {
     settings.and_then(|path| std::fs::read(path).ok())
-        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-        .is_some_and(|value| value["secondWindow"] == "all")
+        .and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or_default()
+}
+
+fn window_writer(settings: &Value, machine: Option<&str>) -> bool {
+    match settings["secondWindow"].as_str() {
+        Some("all") => true,
+        Some("selected") => machine.is_some_and(|key| settings["secondWindowMachines"][key].is_string()),
+        _ => false,
+    }
 }
 
 fn accept(
@@ -273,8 +280,10 @@ fn accept(
             return;
         };
         profile["activity"] = json!(crate::activity_word(activity.load(Ordering::Acquire)));
-        let sharing = held && shared_windows(settings.as_deref());
-        if sharing { profile["secondWindow"] = json!("all"); }
+        let access = held.then(|| window_settings(settings.as_deref())).unwrap_or_default();
+        if let Some(mode @ ("all" | "selected")) = access["secondWindow"].as_str() {
+            profile["secondWindow"] = json!(mode);
+        }
         if let Some((pid, start)) = controller.as_ref().filter(|_| held) {
             let view = match shown.load(Ordering::Acquire) { 1 => json!(true), 2 => json!(false), _ => Value::Null };
             profile["controller"] = json!({"peer": {"pid": pid, "startIdentity": start}, "shown": view});
@@ -340,15 +349,24 @@ fn accept(
                 };
                 let (queue, packets) = mpsc::sync_channel(128);
                 observer += 1;
-                let window = sharing && value["window"] == true;
-                if events.send(Event::Observer(observer, queue.clone(), window)).is_err() {
+                let machine = value["windowMachine"].as_str();
+                let window = value["window"] == true && window_writer(&access, machine);
+                if value["windowAccess"] == true && say_until(&mut stream, &json!({"write":window}), handshake_deadline).is_err() {
+                    continue;
+                }
+                let origin = window.then(|| {
+                    machine.and_then(|key| access["secondWindowMachines"][key].as_str())
+                        .or_else(|| value["windowName"].as_str())
+                        .unwrap_or("device unverified").chars().filter(|c| !c.is_control()).collect()
+                });
+                if events.send(Event::Observer(observer, queue.clone(), origin)).is_err() {
                     return;
                 }
                 thread::spawn(move || watch(stream, packets));
                 let (management, id) = (events.clone(), observer);
                 let settings = if window { settings.clone() } else { None };
                 thread::spawn(move || {
-                    observe(reader, queue, management.clone(), settings.as_deref());
+                    observe(reader, queue, management.clone(), settings.as_deref(), value["windowMachine"].as_str());
                     let _ = management.send(Event::Unobserved(id, window));
                 });
             }
@@ -469,7 +487,7 @@ fn watch(mut stream: RootStream, packets: mpsc::Receiver<Vec<u8>>) {
     }
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
-fn observe(mut stream: RootStream, queue: mpsc::SyncSender<Vec<u8>>, events:mpsc::SyncSender<Event>, settings: Option<&Path>) {
+fn observe(mut stream: RootStream, queue: mpsc::SyncSender<Vec<u8>>, events:mpsc::SyncSender<Event>, settings: Option<&Path>, machine: Option<&str>) {
     let Ok(refused) = observer_refusal_line() else {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return;
@@ -483,8 +501,8 @@ fn observe(mut stream: RootStream, queue: mpsc::SyncSender<Vec<u8>>, events:mpsc
             let cmd = value["type"].as_str().unwrap_or("").to_owned();
             let reason = if cmd == "set_model" && value["mode"] == "compact_first" {
                 Some("Use the first OX window to compact the conversation.")
-            } else if !cmd.starts_with("get_") && !shared_windows(settings) {
-                Some("This window is read-only. Enable additional windows in the first window and reopen this one.")
+            } else if !cmd.starts_with("get_") && !window_writer(&window_settings(settings), machine) {
+                Some("This window is read-only. Check Additional OX windows on the host and reopen this window.")
             } else {
                 None
             };

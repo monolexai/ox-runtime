@@ -49,6 +49,54 @@ pub(super) fn init(db: &Connection) -> Result<(), Error> {
     schema::init(db)?;
     crate::host::services::init(db)?;Ok(())
 }
+fn asked<'a>(call:&'a monolex_ai::ToolCall,args:&'a Value)->Result<(&'a str,&'a str,bool),Error> {
+    let prompt = args[if call.name=="Service" {"query"}else{"prompt"}]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Error::Budget("child prompt is empty".into()))?;
+    let kind = if call.name=="Service" {"service"}else{args["kind"].as_str().unwrap_or("task")};
+    let native=call.name=="Service" || args["adapter"].as_str()==Some("history_search");
+    if native && kind!="service" {return Err(Error::Deny("history_search requires kind=service".into()));}
+    if native && args.get("executor").is_some(){return Err(Error::Deny("native history service has no agent-loop executor".into()));}
+    if kind=="service" && args["parallel"]==true {return Err(Error::Deny("service delegation is not a parallel model Task".into()));}
+    if kind=="service" && ["context","cwd","model","thinking","tools","limits","max_turns","role"].iter().any(|key|args.get(*key).is_some()) {
+        return Err(Error::Deny("service delegation does not accept model child bootstrap options".into()));
+    }
+    if !matches!(kind, "task" | "service") {
+        return Err(Error::Deny("invalid child kind".into()));
+    }
+    Ok((prompt,kind,native))
+}
+type Settings=(crate::host::worker::Config,Option<Vec<String>>,Option<crate::host::roles::Frozen>,crate::host::context::Stamp);
+fn settings(db:&Connection,session:&str,operation:&str,args:&Value,mut config:crate::host::worker::Config)->Result<Settings,Error> {
+    config.approval = None;
+    config.auto_compact = false;
+    if let Some(requested)=args.get("executor") {
+        config.executor=serde_json::from_value(requested.clone())?;
+    }
+    if let Some(model)=args.get("model").and_then(Value::as_str) {
+        if !crate::model_runtime::permits_model(&config,&config.provider,model) {return Err(Error::Deny("child model is not available in the accepted provider".into()));}
+        config.model=model.into();
+    }
+    if let Some(thinking)=args.get("thinking").and_then(Value::as_str) {
+        config.thinking=crate::rpc::parse_thinking_level(thinking).map_err(Error::Usage)?;
+    }
+    let selected_tools=options::apply(args,&mut config)?;
+    let role=crate::host::roles::child(db,session,operation,args,&config)?;
+    let role=if let Some((effective,role))=role {config=effective;Some(role)}else{None};
+    config.validate()?;
+    let stamp = crate::host::context::load(db,session,operation)?.child_cwd(args.get("cwd").and_then(Value::as_str))?;
+    Ok((config,selected_tools,role,stamp))
+}
+pub(super) fn unmakeable(db:&Connection,call:&monolex_ai::ToolCall,args:&Value)->Result<Option<String>,Error> {
+    let Ok(work)=crate::host::worker::current_work() else {return Ok(None);};
+    let raw:String=db.query_row("SELECT json_extract(payload,'$.config') FROM admissions WHERE session_id=?1 AND id=?2",params![work.session,work.operation],|r|r.get(0))?;
+    match asked(call,args).and_then(|_|settings(db,&work.session,&work.operation,args,serde_json::from_str(&raw)?)) {
+        Ok(_)=>Ok(None),
+        Err(Error::Budget(why)|Error::Conflict(why)|Error::Deny(why)|Error::Usage(why))=>Ok(Some(why)),
+        Err(error)=>Err(error),
+    }
+}
 pub(super) fn create(
     tx: &Transaction<'_>,
     lease: &Lease,
@@ -67,21 +115,7 @@ pub(super) fn create(
     }
     crate::tools::validate_arguments(&call.name, &call.arguments)
         .map_err(|_| Error::Deny("invalid delegation arguments".into()))?;
-    let prompt = args[if call.name=="Service" {"query"}else{"prompt"}]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| Error::Budget("child prompt is empty".into()))?;
-    let kind = if call.name=="Service" {"service"}else{args["kind"].as_str().unwrap_or("task")};
-    let native=call.name=="Service" || args["adapter"].as_str()==Some("history_search");
-    if native && kind!="service" {return Err(Error::Deny("history_search requires kind=service".into()));}
-    if native && args.get("executor").is_some(){return Err(Error::Deny("native history service has no agent-loop executor".into()));}
-    if kind=="service" && args["parallel"]==true {return Err(Error::Deny("service delegation is not a parallel model Task".into()));}
-    if kind=="service" && ["context","cwd","model","thinking","tools","limits","max_turns","role"].iter().any(|key|args.get(*key).is_some()) {
-        return Err(Error::Deny("service delegation does not accept model child bootstrap options".into()));
-    }
-    if !matches!(kind, "task" | "service") {
-        return Err(Error::Deny("invalid child kind".into()));
-    }
+    let (prompt,kind,native)=asked(call,&args)?;
     let checksum = format!("{:x}", Sha256::digest(args.to_string().as_bytes()));
     let previous:Option<String>=tx.query_row("SELECT input_digest FROM execution_children WHERE parent_execution=?1 AND call_id=?2",params![lease.execution,call.id],|r|r.get(0)).optional()?;
     if let Some(old) = previous {
@@ -136,7 +170,7 @@ pub(super) fn create(
         "child-{:x}",
         Sha256::digest(format!("{}:{}:{}", lease.execution, call.id, ordinal).as_bytes())
     );
-    let mut config: crate::host::worker::Config =
+    let config: crate::host::worker::Config =
         serde_json::from_str(&tx.query_row::<String, _, _>(
             "SELECT json_extract(payload,'$.config') FROM admissions WHERE session_id=?1 AND id=?2",
             params![lease.work.session, lease.work.operation],
@@ -146,22 +180,7 @@ pub(super) fn create(
         .approval
         .as_ref()
         .is_some_and(|p| p.tools.iter().any(|n| n == &call.name));
-    config.approval = None;
-    config.auto_compact = false;
-    if let Some(requested)=args.get("executor") {
-        config.executor=serde_json::from_value(requested.clone())?;
-    }
-    if let Some(model)=args.get("model").and_then(Value::as_str) {
-        if !crate::model_runtime::permits_model(&config,&config.provider,model) {return Err(Error::Deny("child model is not available in the accepted provider".into()));}
-        config.model=model.into();
-    }
-    if let Some(thinking)=args.get("thinking").and_then(Value::as_str) {
-        config.thinking=crate::rpc::parse_thinking_level(thinking).map_err(Error::Usage)?;
-    }
-    let selected_tools=options::apply(&args,&mut config)?;
-    let role=crate::host::roles::child(tx,&lease.work.session,&lease.work.operation,&args,&config)?;
-    let role=if let Some((effective,role))=role {config=effective;Some(role)}else{None};
-    config.validate()?;
+    let (config,selected_tools,role,stamp)=settings(tx,&lease.work.session,&lease.work.operation,&args,config)?;
     let raw:String=tx.query_row("SELECT metadata FROM session_heads WHERE thread_id=?1",[&lease.work.session],|r|r.get(0))?;
     let mut env: crate::Envelope = serde_json::from_str(&raw)?;
     env.id = child.clone();
@@ -172,7 +191,6 @@ pub(super) fn create(
     env.created_at = crate::session::iso_now();
     env.updated_at = env.created_at.clone();
     env.model=config.model.clone();env.thinking=config.thinking.clone();env.provider=Some(config.provider.clone());
-    let stamp = crate::host::context::load(tx, &lease.work.session, &lease.work.operation)?.child_cwd(args.get("cwd").and_then(Value::as_str))?;
     let metadata=serde_json::to_string(&env)?;
     let seed=if kind=="task" {
         let mode:crate::session::child_context::Mode=args.get("context").map_or(Ok(Default::default()),|value|serde_json::from_value(value.clone()))?;

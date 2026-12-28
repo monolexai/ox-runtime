@@ -70,6 +70,7 @@ pub(crate) fn machine(args:&Value)->Option<&str>{args["remote"]["machine"].as_st
 pub(crate) fn undeliverable(db:&Connection,call:&monolex_ai::ToolCall)->Result<Option<String>,Error>{
     if call.name!="Task" {return Ok(None);}
     let args:Value=serde_json::from_str(&call.arguments)?;
+    if args.get("remote").is_none() {return super::children::unmakeable(db,call,&args);}
     let Some(machine)=machine(&args) else {return Ok(None)};
     if super::account_machines::find(db,machine)?.is_none() {
         let known=super::account_machines::list(db)?.into_iter().map(|(name,_)|name).collect::<Vec<_>>().join(", ");
