@@ -35,8 +35,9 @@ pub(super) fn open(root: &Path) -> Result<crate::tape::Kept, Error> {
     std::fs::create_dir_all(root)?;
     let mut conn = crate::tape::kept(&crate::tape::path(root))?;
     if conn.history_prepared() { return Ok(conn); }
+    crate::tape::write_ahead(&conn)?;
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+        "PRAGMA synchronous=FULL;
         PRAGMA cache_size=-2048;
         CREATE TABLE IF NOT EXISTS session_documents (
           session_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0),

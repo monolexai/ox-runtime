@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 const INIT: &str = r#"
-PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
 CREATE TABLE IF NOT EXISTS messages (
   thread_id TEXT NOT NULL,
@@ -132,12 +131,27 @@ fn checkout(path: &Path, receipt: bool) -> Result<Kept, Error> {
     Ok(Kept { conn: Some(conn), home, prepared })
 }
 
+pub(crate) fn write_ahead(conn: &Connection) -> rusqlite::Result<()> {
+    let until = std::time::Instant::now() + PATIENCE;
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode=WAL;") {
+            Err(rusqlite::Error::SqliteFailure(code, _))
+                if code.code == rusqlite::ErrorCode::DatabaseBusy && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            switched => return switched,
+        }
+    }
+}
+
 fn open_at(path: &Path) -> Result<Kept, Error> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut conn = kept(path)?;
     if conn.prepared.tape { return Ok(conn); }
+    write_ahead(&conn)?;
     conn.execute_batch(INIT)?;
     let _ = conn.execute(
         "ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'",

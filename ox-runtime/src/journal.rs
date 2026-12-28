@@ -74,7 +74,8 @@ impl Journal {
 
     pub(crate) fn configured(conn: Connection) -> Result<Self, Error> {
         conn.busy_timeout(crate::tape::PATIENCE)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        crate::tape::write_ahead(&conn)?;
+        conn.execute_batch("PRAGMA synchronous=FULL;")?;
         conn.set_prepared_statement_cache_capacity(64);
         let page_size=conn.pragma_query_value(None,"page_size",|row|row.get::<_,usize>(0)).unwrap_or_default();
         Ok(Self(conn, None, page_size))
