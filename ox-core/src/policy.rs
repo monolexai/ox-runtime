@@ -82,6 +82,7 @@ impl LoopPolicy {
                 recover: self.recover_overflow(compact),
             }
         } else if has_tools {
+            self.recovery_used = false;
             Response::Tools
         } else {
             Response::Complete

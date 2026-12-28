@@ -64,13 +64,23 @@ pub struct CutPointResult {
 
 pub fn find_cut_point(messages: &[CompactionMsg], keep_recent_tokens: usize) -> CutPointResult {
     let mut accumulated = 0usize;
+    let mut answer = 0usize;
     for (i,msg) in messages.iter().enumerate().rev() {
+        if answer > 0 && accumulated > keep_recent_tokens.saturating_mul(3) {
+            break;
+        }
         accumulated = accumulated.saturating_add(estimate_tokens(msg));
-        if accumulated >= keep_recent_tokens && msg.role == "user" {
+        if accumulated < keep_recent_tokens {
+            continue;
+        }
+        if msg.role == "user" && i > 0 {
             return CutPointResult {first_kept_index:i};
         }
+        if msg.role == "assistant" && answer == 0 {
+            answer = i;
+        }
     }
-    CutPointResult {first_kept_index:0}
+    CutPointResult {first_kept_index:answer}
 }
 
 fn append(out:&mut String,text:&str,limit:usize)->Result<(),Error> {

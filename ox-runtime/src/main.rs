@@ -1112,13 +1112,17 @@ struct Envelope {
     system_prompt: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     title: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "text_or_nothing", skip_serializing_if = "String::is_empty")]
     thinking: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     parent_id: String,
     #[serde(default)]
     room: bool,
     messages: Vec<ChatMsg>,
+}
+
+fn text_or_nothing<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(value)?.unwrap_or_default())
 }
 
 impl Envelope {
@@ -1206,7 +1210,7 @@ fn take_over() -> Result<String, Error> {
     fs::create_dir_all(&root)?;
     chmod(&root, 0o700)?;
     let (provider, model) = models::default_pair().unwrap_or_default();
-    let thinking = models::default_thinking().ok().flatten();
+    let thinking = models::default_thinking().ok().flatten().unwrap_or_default();
     session::Session::take_over(&root, &json!({"provider": provider, "model": model, "thinking": thinking}))
 }
 fn main() {
