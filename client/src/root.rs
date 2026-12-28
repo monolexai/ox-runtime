@@ -173,6 +173,7 @@ fn serve_on(listener: RootListener, path: &Path, mut client: Client, claim: &std
     let _ = client.stream_wake.set(Arc::downgrade(&events));
     let auth_available = client.auth_available();
     let native_info = client.info.clone();
+    let settings = client.idle.settings.clone();
     {
         let (session, cwd, occupied, activity, shown) = (
             client.session.clone(),
@@ -181,7 +182,7 @@ fn serve_on(listener: RootListener, path: &Path, mut client: Client, claim: &std
             Arc::clone(&activity),
             Arc::clone(&shown),
         );
-        thread::spawn(move || accept(listener, session, cwd, occupied, activity, shown, (*events).clone(), auth_available, native_info));
+        thread::spawn(move || accept(listener, session, cwd, occupied, activity, shown, (*events).clone(), auth_available, native_info, settings));
     }
     let mut sink = Sink::detached();
     let served = crate::pump(&mut client, &mut sink, &received, Some(&occupied), Some(&activity), Some((&shown, claim)));
@@ -242,6 +243,12 @@ fn detach_from_terminal() -> Result<()> {
     }
     Ok(())
 }
+fn shared_windows(settings: Option<&Path>) -> bool {
+    settings.and_then(|path| std::fs::read(path).ok())
+        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+        .is_some_and(|value| value["secondWindow"] == "all")
+}
+
 fn accept(
     listener: RootListener,
     session: String,
@@ -252,6 +259,7 @@ fn accept(
     events: mpsc::SyncSender<Event>,
     auth_available: bool,
     native_info: Value,
+    settings: Option<PathBuf>,
 ) {
     let mut generation = 0;
     let mut observer = 0;
@@ -265,6 +273,8 @@ fn accept(
             return;
         };
         profile["activity"] = json!(crate::activity_word(activity.load(Ordering::Acquire)));
+        let sharing = held && shared_windows(settings.as_deref());
+        if sharing { profile["secondWindow"] = json!("all"); }
         if let Some((pid, start)) = controller.as_ref().filter(|_| held) {
             let view = match shown.load(Ordering::Acquire) { 1 => json!(true), 2 => json!(false), _ => Value::Null };
             profile["controller"] = json!({"peer": {"pid": pid, "startIdentity": start}, "shown": view});
@@ -330,14 +340,16 @@ fn accept(
                 };
                 let (queue, packets) = mpsc::sync_channel(128);
                 observer += 1;
-                if events.send(Event::Observer(observer, queue.clone())).is_err() {
+                let window = sharing && value["window"] == true;
+                if events.send(Event::Observer(observer, queue.clone(), window)).is_err() {
                     return;
                 }
                 thread::spawn(move || watch(stream, packets));
                 let (management, id) = (events.clone(), observer);
+                let settings = if window { settings.clone() } else { None };
                 thread::spawn(move || {
-                    refuse(reader, queue, management.clone());
-                    let _ = management.send(Event::Unobserved(id));
+                    observe(reader, queue, management.clone(), settings.as_deref());
+                    let _ = management.send(Event::Unobserved(id, window));
                 });
             }
             "attach" => {
@@ -457,7 +469,7 @@ fn watch(mut stream: RootStream, packets: mpsc::Receiver<Vec<u8>>) {
     }
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
-fn refuse(mut stream: RootStream, queue: mpsc::SyncSender<Vec<u8>>, events:mpsc::SyncSender<Event>) {
+fn observe(mut stream: RootStream, queue: mpsc::SyncSender<Vec<u8>>, events:mpsc::SyncSender<Event>, settings: Option<&Path>) {
     let Ok(refused) = observer_refusal_line() else {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return;
@@ -465,8 +477,24 @@ fn refuse(mut stream: RootStream, queue: mpsc::SyncSender<Vec<u8>>, events:mpsc:
     while let Some(raw) = read_line(&mut stream) {
         let asked = serde_json::from_slice::<Value>(&raw).ok();
         if let Some(value)=asked.as_ref().filter(|v| v["type"].as_str().is_some_and(|kind|
-            matches!(kind, "set_model" | "set_thinking_level") || kind.starts_with("get_") && kind != "get_admission")) {
+            matches!(kind, "prompt" | "steer" | "follow_up" | "submit_queued" | "abort" | "set_model"
+                | "set_thinking_level" | "cycle_thinking_level" | "set_model_thinking_level")
+            || kind.starts_with("get_") && kind != "get_admission")) {
             let cmd = value["type"].as_str().unwrap_or("").to_owned();
+            let reason = if cmd == "set_model" && value["mode"] == "compact_first" {
+                Some("Use the first OX window to compact the conversation.")
+            } else if !cmd.starts_with("get_") && !shared_windows(settings) {
+                Some("This window is read-only. Enable additional windows in the first window and reopen this one.")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let response = json!({"type":"response","id":value["id"],"command":cmd,"success":false,"error":reason});
+                let Ok(mut bytes) = serde_json::to_vec(&response) else { break };
+                bytes.push(b'\n');
+                if queue.try_send(bytes).is_err() { break; }
+                continue;
+            }
             let (reply,received)=mpsc::sync_channel(1);
             if events.send(Event::DirectCommand(value.clone(),reply)).is_err() {break;}
             let response=match received.recv_timeout(Duration::from_secs(15)) {

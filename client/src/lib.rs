@@ -1523,8 +1523,8 @@ enum Event {
     Line(u64, std::result::Result<Value, String>),
     Gone(u64),
     Occupant(u64, RootStream, Terminal),
-    Observer(u64, mpsc::SyncSender<Vec<u8>>),
-    Unobserved(u64),
+    Observer(u64, mpsc::SyncSender<Vec<u8>>, bool),
+    Unobserved(u64, bool),
     Stop,
 }
 fn lines(input: Box<dyn Read + Send>, generation: u64, tx: mpsc::SyncSender<Event>) {
@@ -1735,12 +1735,20 @@ fn pump(
                     }
                 }
             }
-            Ok(Event::Observer(id, queue)) => {
+            Ok(Event::Observer(id, queue, window)) => {
                 if client.ensure_host().is_ok() {
                     sink.observers.push((id, queue));
+                    if window {
+                        sink.note(format!("OX window {} joined with write access · device unverified", id + 1))?;
+                    }
                 }
             }
-            Ok(Event::Unobserved(id)) => sink.observers.retain(|(observer, _)| *observer != id),
+            Ok(Event::Unobserved(id, window)) => {
+                sink.observers.retain(|(observer, _)| *observer != id);
+                if window {
+                    sink.note(format!("OX window {} left", id + 1))?;
+                }
+            }
             Ok(Event::Stop) => stop = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => stop = true,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
