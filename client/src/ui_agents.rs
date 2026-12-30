@@ -19,6 +19,13 @@ impl State {
         *self = Self { helpers: std::mem::take(&mut self.helpers), ..Self::default() };
     }
 
+    pub(crate) fn approvals(&self) -> impl Iterator<Item = Value> + '_ {
+        self.pending.iter().map(|(request, asked)| {
+            let (what, input) = crate::permission::words(&asked.tool, &asked.arguments);
+            json!({"kind":"approval","request":request,"what":what,"input":input,"why":asked.why})
+        })
+    }
+
     fn asked(&mut self, receipt: &Value, words: &str) {
         if let (Some(child), Some(operation)) = (receipt["sessionId"].as_str(), receipt["operationId"].as_str()) {
             self.helpers.insert((child.to_owned(), operation.to_owned()), first_line(words));
@@ -192,8 +199,9 @@ impl Client {
             }
             Some(pending) => {
                 if !self.ui_agents.pending.contains_key(id) {
+                    let (what,input)=crate::permission::words(&pending.tool,&pending.arguments);
                     emit(sink,Signal::ApprovalRequested(json!({"type":"execution_approval_requested","schema":"ox.execution.v1",
-                        "id":id,"tool":pending.tool,"arguments":pending.arguments,"cwd":self.cwd,
+                        "id":id,"tool":pending.tool,"arguments":pending.arguments,"what":what,"input":input,"cwd":self.cwd,
                         "sandbox":pending.why,"approval_path":[],
                         "session_id":self.session,"execution_id":execution,"call_id":call,"expires_ms":pending.expires_ms})))?;
                     self.approvals.insert(id.into(),(execution.into(),call.into()));

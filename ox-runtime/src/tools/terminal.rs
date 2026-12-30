@@ -4,10 +4,12 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
+    fs::File,
+    path::PathBuf,
     process::Command,
     sync::{atomic::{AtomicU64, Ordering}, Arc, Condvar, Mutex, MutexGuard},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use unicode_width::UnicodeWidthChar;
 use vte::{Params, Parser, Perform};
@@ -40,6 +42,29 @@ struct Heard {
     rows: u16,
     cols: u16,
     over: bool,
+}
+
+struct Mark {
+    path: PathBuf,
+    _held: File,
+}
+
+impl Mark {
+    fn set(conversation: &str, number: u64) -> Option<Self> {
+        let folder = crate::runtime_root().ok()?.join("open-terminals");
+        std::fs::create_dir_all(&folder).ok()?;
+        let path = folder.join(format!("{conversation}.{number}.lock"));
+        let file = File::create(&path).ok()?;
+        crate::file_lock::try_lock(&file).ok()?;
+        file.set_modified(SystemTime::now()).ok()?;
+        Some(Self { path, _held: file })
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 struct Said(bool);
@@ -187,7 +212,11 @@ fn run(conversation: String, asked: &Value, wait: Duration) -> ToolOutput {
     });
     held(&OPEN).push(open.clone());
     let (listening, waiting) = (open.clone(), open.clone());
-    let heard = thread::Builder::new().name("ox-terminal".into()).spawn(move || listening.listen());
+    let mark = Mark::set(&open.conversation, open.number);
+    let heard = thread::Builder::new().name("ox-terminal".into()).spawn(move || {
+        listening.listen();
+        drop(mark);
+    });
     if let Err(error) = heard {
         open.native.end();
         held(&OPEN).retain(|known| known.number != open.number);

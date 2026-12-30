@@ -325,7 +325,7 @@ fn accept(
                     let _=say_bounded(&mut stream,&serde_json::to_value(receipt).unwrap());
                 });
             }
-            "abort" | "set_model" | "set_thinking_level" | "extension_ui_response" | "get_state" | "get_available_models" => {
+            "abort" | "set_model" | "set_thinking_level" | "answer" | "get_state" | "get_available_models" => {
                 let events = events.clone();
                 let cmd = first.clone();
                 thread::spawn(move || {

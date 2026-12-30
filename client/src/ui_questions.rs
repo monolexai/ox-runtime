@@ -46,17 +46,38 @@ impl Client {
     }
 
     pub(crate) fn read_questions(&mut self,sink:&mut Sink)->Result<()> {
-        let waiting=match self.waiting_questions() {
-            Ok(rows)=>!rows.is_empty(),
+        let questions=match self.waiting_questions() {
+            Ok(rows)=>rows,
             Err(error) if crate::wire::lost(error.as_ref())=>return Err(error),
-            Err(_)=>false,
+            Err(_)=>Vec::new(),
         };
         self.questions_moved=false;
-        if self.operator_waiting!=waiting {
-            self.operator_waiting=waiting;
+        if self.questions!=questions {
+            self.questions=questions;
             self.tell_state(sink);
         }
         Ok(())
+    }
+
+    pub(crate) fn asked(&self)->Vec<Value> {
+        self.questions.iter().map(|row|json!({"kind":"question","request":row["request"],"form":row["response_form"]}))
+            .chain(self.ui_agents.approvals()).collect()
+    }
+
+    pub(crate) fn answer(&mut self,q:&Value,sink:&mut Sink)->Result<Value> {
+        let request=text(q,"request");
+        if self.approvals.contains_key(&request) {
+            return self.ui_execution_decision(&json!({"type":"execution_decision","request_id":request,"allow":q["decision"]["kind"]=="allow"}),sink);
+        }
+        let row=self.questions.iter().find(|row|row["request"]==request).cloned()
+            .ok_or_else(||err("This is not asked any more"))?;
+        let response=Response {schema:RESPONSE_SCHEMA.into(),request_id:request.clone(),
+            response_id:uuid::Uuid::new_v4().to_string(),decision:serde_json::from_value(q["decision"].clone())?};
+        let writer=self.writer()?;
+        let receipt=self.wire.call(json!({"type":"reply_question","writer":writer,"execution":row["execution"],
+            "call":row["call"],"request":request,"response":response.encode().map_err(err)?}))?;
+        if receipt["response"]!=response.response_id {return Err(err("This was answered in another window first"));}
+        Ok(receipt)
     }
 
     pub(crate) fn refuse_questions(&mut self,sink:&mut Sink)->Result<()> {

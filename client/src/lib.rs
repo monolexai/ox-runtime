@@ -22,6 +22,7 @@ mod limits;
 mod live;
 mod once;
 mod wire;
+mod permission;
 mod ui_agents;
 mod ui_history;
 mod ui_settings;
@@ -356,7 +357,7 @@ struct Client {
     plan: ui_plan::PlanState,
     looping: ui_loop::LoopState,
     last_prompt: Option<(String, Vec<ox_host_wire::host::PromptImage>)>,
-    operator_waiting: bool,
+    questions: Vec<Value>,
     questions_moved: bool,
 }
 struct Released {
@@ -559,7 +560,7 @@ impl Client {
             plan: Default::default(),
             looping: Default::default(),
             last_prompt: None,
-            operator_waiting: false,
+            questions: Vec::new(),
             questions_moved: true,
         })
     }
@@ -1008,7 +1009,7 @@ impl Client {
         self.cursor = page["next_cursor"].as_u64().unwrap_or(self.cursor);
         if ui_agents::approval_available(&self.info) { self.ui_approval_sync(sink)?; }
         if self.questions_moved { self.read_questions(sink)?; }
-        if (self.stream.asks() || self.operator_waiting) && std::env::var_os("OX_ONCE").is_some() { self.refuse_questions(sink)?; }
+        if (self.stream.asks() || !self.questions.is_empty()) && std::env::var_os("OX_ONCE").is_some() { self.refuse_questions(sink)?; }
         if queue_moved {
             self.queue_moved();
             sink.signal(&OutboundSignal::QueueUpdate {
@@ -1164,6 +1165,7 @@ impl Client {
             },
             "get_admission" | "list_admissions" | "resume_admission" | "cancel_admission" => self.admission_command(q,sink),
             "execution_decision" => self.ui_execution_decision(q,sink),
+            "answer" => self.answer(q,sink),
             "bash" | "abort_bash" => self.bash_command(q,sink),
             "set_auto_retry" | "set_auto_compaction" | "set_transport" | "set_http_idle_timeout" => self.set_ui_setting(q),
             "set_account_policy" | "set_auth_dispatch_policy" => self.set_ui_auth_policy(q),
@@ -1213,7 +1215,8 @@ impl Client {
                 state["loop"]=self.looping.snapshot(self.session_generation());
                 state["isBashRunning"]=json!(self.pending_bash.is_some());
                 state["isCompacting"]=json!(self.pending_compaction.is_some());
-                state["operatorWaiting"]=json!(self.operator_waiting);
+                state["operatorWaiting"]=json!(!self.questions.is_empty());
+                state["asked"]=json!(self.asked());
                 state["live"]=json!(self.stream.live());
                 if self.info["common_ui"]["queue"]==true {
                     self.read_queue();
@@ -1824,7 +1827,7 @@ fn pump(
             poll = Instant::now();
         }
         if let Some(slot) = activity {
-            if !client.approvals.is_empty() || client.stream.asks() || client.operator_waiting {
+            if !client.approvals.is_empty() || client.stream.asks() || !client.questions.is_empty() {
                 was_busy = true;
                 slot.store(ACTIVITY_BLOCKED, Ordering::Release);
             } else if client.pending.is_some() || client.pending_compaction.is_some() {
