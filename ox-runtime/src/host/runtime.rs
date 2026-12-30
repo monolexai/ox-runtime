@@ -1704,8 +1704,7 @@ impl Runtime {
         }
         let claimed_terminal=f.confirmed();
         let unknown_end=!claimed_terminal && f.yielded.is_none() && f.receipt.as_ref().is_some_and(|r|r["sessionId"]==f.work.session
-            && r["operationId"]==f.work.operation && r["state"]=="stopped" && r["executionOutcome"]["kind"]=="uncertain")
-            && self.store.db().is_ok_and(|db|!db.query_row("SELECT EXISTS(SELECT 1 FROM execution_children WHERE child_session=?1)",[&f.work.session],|r|r.get::<_,bool>(0)).unwrap_or(true));
+            && r["operationId"]==f.work.operation && r["state"]=="stopped" && r["executionOutcome"]["kind"]=="uncertain");
         let confirmed=if unknown_end {
             let root=self.config.root.clone();
             self.store.settle_returned_unknown(&root,&f.work).is_ok()

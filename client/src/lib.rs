@@ -343,6 +343,8 @@ struct Client {
     typed: std::collections::HashSet<String>,
     follow_ups: std::collections::VecDeque<(String, String)>,
     admitted: std::collections::VecDeque<String>,
+    visiting: Option<String>,
+    visited: bool,
     queue_revision: u64,
     switched_away: bool,
     setting_waits: bool,
@@ -544,6 +546,8 @@ impl Client {
             typed: Default::default(),
             follow_ups: Default::default(),
             admitted: Default::default(),
+            visiting: None,
+            visited: false,
             queue_revision: 0,
             switched_away: false,
             setting_waits: false,
@@ -966,6 +970,8 @@ impl Client {
                                 self.admitted.push_back(op.to_owned());
                             }
                             queue_moved = true;
+                        } else if self.pending.as_deref() != Some(op) && !self.admitted.iter().any(|own| own == op) {
+                            self.visiting = Some(op.to_owned());
                         }
                     }
                 }
@@ -1101,9 +1107,10 @@ impl Client {
                 sink.end_turn(completed)?;
                 sink.signal(&OutboundSignal::AgentSettled)?;
                 if let Some(update)=self.settled_queue() {sink.signal(&update)?;}
+                let visited = std::mem::take(&mut self.visited);
                 if completed {
                     self.send_left(sink)?;
-                    self.maybe_start_prediction();
+                    if !visited { self.maybe_start_prediction(); }
                 }
                 self.typed.clear();
             }
@@ -1116,6 +1123,15 @@ impl Client {
                 }
                 self.last_prompt = None;
                 if self.pending_bash.as_ref().is_none_or(|bash| bash.operation != op) { sink.signal(&OutboundSignal::AgentStart)?; }
+            } else if let Some(op) = self.visiting.take().filter(|_| std::env::var_os("OX_ONCE").is_none()) {
+                let receipt = self.wire.call(json!({"type":"get_operation","session":self.session,"operation":op}))
+                    .unwrap_or_default();
+                if matches!(receipt["state"].as_str(), Some("queued" | "running")) {
+                    self.pending = Some(receipt["batchLeader"].as_str().unwrap_or(&op).to_owned());
+                    self.last_prompt = None;
+                    self.visited = true;
+                    sink.signal(&OutboundSignal::AgentStart)?;
+                }
             }
         }
         self.tick_loop(sink)?;
@@ -1352,7 +1368,7 @@ impl Client {
                 self.command(&prompt, sink)?;
                 Ok(self.queue())
             }
-            "steer" | "submit_queued" if self.aborting.is_some() || self.setting_waits || q["followUp"] == true => {
+            "steer" | "submit_queued" if self.aborting.is_some() || self.setting_waits || self.visited || q["followUp"] == true => {
                 let mut queued = q.clone();
                 queued["type"] = json!("follow_up");
                 self.command(&queued, sink)

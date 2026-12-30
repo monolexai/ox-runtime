@@ -270,6 +270,7 @@ pub(super) fn record_join(
     super::segment::refresh_join(tx, op, revision,checkpoint).map(Some)
 }
 pub(crate) fn ended_text(db:&Connection,execution:&str,kind:&str)->Result<String,Error> {
+    if kind=="uncertain" {return Ok("Child execution ended with a tool whose outcome is not known. It was not run again.".into());}
     let reason:Option<String>=db.query_row("SELECT json_extract(outcome,'$.error') FROM model_attempts
         WHERE operation_id=?1 AND outcome IS NOT NULL ORDER BY rowid DESC LIMIT 1",[execution],|row|row.get(0)).optional()?.flatten();
     Ok(match reason {
@@ -283,7 +284,7 @@ fn outcome_for(db: &Connection, child: &str, service: bool) -> Result<Option<Val
          LEFT JOIN operations o ON o.id=a.execution_id
          LEFT JOIN execution_outcomes x ON x.operation_id=o.id
          WHERE a.session_id=?1 AND a.id='child'
-           AND ((a.execution_id IS NULL AND a.state IN ('cancelled','stopped')) OR x.kind!='uncertain')
+           AND ((a.execution_id IS NULL AND a.state IN ('cancelled','stopped')) OR x.kind IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM host_verification_pending WHERE session_id=?1)
            AND NOT EXISTS(SELECT 1 FROM host_verification_quarantine WHERE session_id=?1)"
     )?.query_row([child], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;

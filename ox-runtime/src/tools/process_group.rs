@@ -134,6 +134,21 @@ unsafe fn close_listed(listing:&mut Vec<std::mem::MaybeUninit<libc::proc_fdinfo>
     if returned<bytes {fd_limit} else {next}
 }
 
+#[cfg(target_os="linux")]
+fn still_runs(group:libc::pid_t)->bool {
+    let Ok(processes)=std::fs::read_dir("/proc") else {return true;};
+    processes.flatten().any(|process| {
+        let Ok(stat)=std::fs::read(process.path().join("stat")) else {return false;};
+        let stat=String::from_utf8_lossy(&stat);
+        let fields:Vec<_>=stat.rsplit_once(") ").map_or("",|(_,fields)|fields).split(' ').collect();
+        let ended=matches!(fields.first(),Some(&"Z"|&"X")) && matches!(fields.get(17),Some(&"0"|&"1"));
+        fields.get(2).and_then(|found|found.parse().ok())==Some(group) && !ended
+    })
+}
+
+#[cfg(not(target_os="linux"))]
+fn still_runs(_:libc::pid_t)->bool {true}
+
 pub(super) struct OwnedProcessGroup {
     leader: libc::pid_t,
     armed: bool,
@@ -316,7 +331,7 @@ impl OwnedProcessGroup {
 
     pub(super) fn present(&self) -> io::Result<bool> {
         if unsafe { libc::kill(-self.leader, 0) } == 0 {
-            return Ok(true);
+            return Ok(still_runs(self.leader));
         }
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ESRCH) {
